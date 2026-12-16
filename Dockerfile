@@ -3,10 +3,11 @@ FROM node:22-alpine
 
 WORKDIR /app
 
-COPY package*.json ./
+COPY . .
+
+RUN echo "ARQUIVOS RECEBIDOS:" && ls -la /app
+RUN test -f /app/index.js
 
 RUN npm install --omit=dev
 
-COPY . .
-
-CMD ["node", "index.js"]
+CMD ["node", "/app/index.js"]
