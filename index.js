@@ -1,4 +1,5 @@
 
+const http = require("http");
 const {
   Client,
   GatewayIntentBits,
@@ -9,10 +10,21 @@ const {
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
+const PORT = process.env.PORT || 3000;
 
 if (!TOKEN || !CLIENT_ID) {
-  throw new Error("Configure DISCORD_TOKEN e CLIENT_ID nas variáveis.");
+  throw new Error("Configure DISCORD_TOKEN e CLIENT_ID.");
 }
+
+// Servidor HTTP para a hospedagem
+const server = http.createServer((req, res) => {
+  res.writeHead(200, { "Content-Type": "text/plain" });
+  res.end("PecinhAzz bot online!");
+});
+
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`Servidor HTTP ativo na porta ${PORT}`);
+});
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds]
@@ -21,7 +33,7 @@ const client = new Client({
 const commands = [
   new SlashCommandBuilder()
     .setName("bypass")
-    .setDescription("Verifica redirecionamentos de um link")
+    .setDescription("Verifica redirecionamentos HTTP")
     .addStringOption(option =>
       option.setName("link")
         .setDescription("Link que deseja verificar")
@@ -35,7 +47,7 @@ async function resolveLink(input) {
 
   for (let i = 0; i < 10; i++) {
     if (!["http:", "https:"].includes(current.protocol)) {
-      throw new Error("Somente links HTTP e HTTPS são aceitos.");
+      throw new Error("Somente HTTP e HTTPS são aceitos.");
     }
 
     const response = await fetch(current, {
@@ -81,7 +93,7 @@ client.on("interactionCreate", async interaction => {
     const link = interaction.options.getString("link");
 
     if (!/^https?:\/\//i.test(link)) {
-      throw new Error("Envie um link começando com http:// ou https://");
+      throw new Error("Envie um link HTTP ou HTTPS válido.");
     }
 
     const result = await resolveLink(link);
@@ -89,11 +101,15 @@ client.on("interactionCreate", async interaction => {
     await interaction.editReply({
       content:
         `**Link final:**\n${result.final}\n\n` +
-        `**Redirecionamentos encontrados:** ${result.history.length}`
+        `**Redirecionamentos:** ${result.history.length}`
     });
   } catch (error) {
-    await interaction.editReply(`Não consegui verificar: ${error.message}`);
+    await interaction.editReply(
+      `Não consegui verificar: ${error.message}`
+    );
   }
 });
 
-client.login(TOKEN);
+client.login(TOKEN).catch(error => {
+  console.error("Erro ao conectar ao Discord:", error);
+});
