@@ -1,7 +1,5 @@
 
 const http = require("http");
-const { spawn } = require("child_process");
-
 const {
   Client,
   GatewayIntentBits,
@@ -11,24 +9,26 @@ const {
   Events
 } = require("discord.js");
 
-const {
-  joinVoiceChannel,
-  createAudioPlayer,
-  createAudioResource,
-  AudioPlayerStatus,
-  VoiceConnectionStatus,
-  StreamType,
-  entersState
-} = require("@discordjs/voice");
+const { LavalinkManager } = require("lavalink-client");
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
 const PORT = process.env.PORT || 3000;
 
+const LAVALINK_HOST = process.env.LAVALINK_HOST;
+const LAVALINK_PORT = Number(process.env.LAVALINK_PORT || 443);
+const LAVALINK_PASSWORD = process.env.LAVALINK_PASSWORD;
+const LAVALINK_SECURE = process.env.LAVALINK_SECURE === "true";
+
 if (!TOKEN || !CLIENT_ID) {
   throw new Error("Configure DISCORD_TOKEN e CLIENT_ID.");
 }
 
+if (!LAVALINK_HOST || !LAVALINK_PASSWORD) {
+  throw new Error("Configure as variáveis do Lavalink.");
+}
+
+// Servidor HTTP da hospedagem
 const server = http.createServer((req, res) => {
   res.writeHead(200, { "Content-Type": "text/plain" });
   res.end("PecinhAzz bot online!");
@@ -38,6 +38,7 @@ server.listen(PORT, "0.0.0.0", () => {
   console.log(`Servidor HTTP ativo na porta ${PORT}`);
 });
 
+// Discord
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -45,24 +46,48 @@ const client = new Client({
   ]
 });
 
-const music = new Map();
+// Lavalink
+client.lavalink = new LavalinkManager({
+  nodes: [
+    {
+      id: "PecinhAzz-Node",
+      host: LAVALINK_HOST,
+      port: LAVALINK_PORT,
+      authorization: LAVALINK_PASSWORD,
+      secure: LAVALINK_SECURE
+    }
+  ],
 
+  sendToShard: (guildId, payload) => {
+    const guild = client.guilds.cache.get(guildId);
+    if (guild) guild.shard.send(payload);
+  },
+
+  autoSkip: true,
+
+  playerOptions: {
+    defaultSearchPlatform: "ytsearch",
+    volumeDecrementer: 1
+  }
+});
+
+// Comandos
 const commands = [
   new SlashCommandBuilder()
     .setName("bypass")
     .setDescription("Verifica redirecionamentos HTTP")
     .addStringOption(option =>
       option.setName("link")
-        .setDescription("Link que deseja verificar")
+        .setDescription("Link para verificar")
         .setRequired(true)
     ),
 
   new SlashCommandBuilder()
     .setName("play")
-    .setDescription("Toca um link direto de áudio")
+    .setDescription("Pesquisa e toca uma música")
     .addStringOption(option =>
-      option.setName("link")
-        .setDescription("URL do áudio")
+      option.setName("musica")
+        .setDescription("Nome ou link da música")
         .setRequired(true)
     ),
 
@@ -76,139 +101,29 @@ const commands = [
 
   new SlashCommandBuilder()
     .setName("skip")
-    .setDescription("Pula para a próxima música"),
-
-  new SlashCommandBuilder()
-    .setName("back")
-    .setDescription("Volta para a música anterior"),
+    .setDescription("Pula a música atual"),
 
   new SlashCommandBuilder()
     .setName("stop")
-    .setDescription("Para a música e limpa a fila")
+    .setDescription("Para a música e limpa a fila"),
+
+  new SlashCommandBuilder()
+    .setName("volume")
+    .setDescription("Altera o volume")
+    .addIntegerOption(option =>
+      option.setName("valor")
+        .setDescription("Volume de 1 a 100")
+        .setMinValue(1)
+        .setMaxValue(100)
+        .setRequired(true)
+    ),
+
+  new SlashCommandBuilder()
+    .setName("queue")
+    .setDescription("Mostra a fila de músicas")
 ].map(command => command.toJSON());
 
-function getState(guildId) {
-  if (!music.has(guildId)) {
-    const player = createAudioPlayer();
-
-    const state = {
-      player,
-      connection: null,
-      queue: [],
-      history: [],
-      current: null,
-      process: null
-    };
-
-    player.on(AudioPlayerStatus.Idle, () => {
-      if (state.process) {
-        state.process.kill("SIGKILL");
-        state.process = null;
-      }
-
-      if (state.current) {
-        state.history.push(state.current);
-        if (state.history.length > 30) {
-          state.history.shift();
-        }
-      }
-
-      state.current = null;
-
-      const next = state.queue.shift();
-
-      if (next) {
-        startTrack(state, next);
-      }
-    });
-
-    player.on("error", error => {
-      console.error("Erro no player:", error.message);
-    });
-
-    music.set(guildId, state);
-  }
-
-  return music.get(guildId);
-}
-
-async function connectToVoice(state, channel) {
-  if (
-    state.connection &&
-    state.connection.state.status !== VoiceConnectionStatus.Destroyed
-  ) {
-    if (state.connection.joinConfig.channelId !== channel.id) {
-      state.connection.destroy();
-      state.connection = null;
-    }
-  }
-
-  if (!state.connection) {
-    state.connection = joinVoiceChannel({
-      channelId: channel.id,
-      guildId: channel.guild.id,
-      adapterCreator: channel.guild.voiceAdapterCreator,
-      selfDeaf: true
-    });
-
-    state.connection.subscribe(state.player);
-  }
-
-  await entersState(
-    state.connection,
-    VoiceConnectionStatus.Ready,
-    20000
-  );
-}
-
-function startTrack(state, track) {
-  const url = new URL(track.url);
-
-  if (!["http:", "https:"].includes(url.protocol)) {
-    throw new Error("Somente links HTTP e HTTPS são aceitos.");
-  }
-
-  console.log("Tocando:", track.url);
-
-  const ffmpeg = spawn("ffmpeg", [
-    "-nostdin",
-    "-hide_banner",
-    "-loglevel", "error",
-    "-i", track.url,
-    "-vn",
-    "-f", "s16le",
-    "-ar", "48000",
-    "-ac", "2",
-    "pipe:1"
-  ], {
-    stdio: ["ignore", "pipe", "pipe"]
-  });
-
-  state.process = ffmpeg;
-  state.current = track;
-
-  ffmpeg.stderr.on("data", data => {
-    console.error("FFmpeg:", data.toString());
-  });
-
-  ffmpeg.on("error", error => {
-    console.error("Erro ao iniciar FFmpeg:", error.message);
-  });
-
-  ffmpeg.on("close", code => {
-    if (code !== 0 && code !== null) {
-      console.error("FFmpeg terminou com código:", code);
-    }
-  });
-
-  const resource = createAudioResource(ffmpeg.stdout, {
-    inputType: StreamType.Raw,
-    inlineVolume: true
-  });
-
-  state.player.play(resource);
-}
-
+// Histórico para o bypass
 async function resolveLink(input) {
   let current = new URL(input);
   const history = [];
@@ -230,10 +145,7 @@ async function resolveLink(input) {
     }
 
     const location = response.headers.get("location");
-
-    if (!location) {
-      return { final: current.href, history };
-    }
+    if (!location) return { final: current.href, history };
 
     current = new URL(location, current);
   }
@@ -241,24 +153,68 @@ async function resolveLink(input) {
   throw new Error("Limite de redirecionamentos atingido.");
 }
 
+// Eventos Lavalink
+client.lavalink.nodeManager.on("connect", node => {
+  console.log(`Lavalink conectado: ${node.id}`);
+});
+
+client.lavalink.nodeManager.on("error", (node, error) => {
+  console.error("Erro Lavalink:", error.message);
+});
+
+client.lavalink.on("trackStart", (player, track) => {
+  console.log(`Tocando: ${track.info.title}`);
+});
+
+client.lavalink.on("trackError", (player, track, error) => {
+  console.error("Erro na música:", error);
+});
+
+client.lavalink.on("queueEnd", player => {
+  console.log("Fila finalizada.");
+});
+
+// Comunicação de voz com Lavalink
+client.on("raw", data => {
+  client.lavalink.sendRawData(data);
+});
+
+// Inicialização
 client.once(Events.ClientReady, async readyClient => {
   console.log(`Conectado como ${readyClient.user.tag}`);
 
-  const rest = new REST({ version: "10" }).setToken(TOKEN);
+  try {
+    await client.lavalink.init({
+      id: readyClient.user.id,
+      username: readyClient.user.username
+    });
 
-  await rest.put(
-    Routes.applicationCommands(CLIENT_ID),
-    { body: commands }
-  );
+    console.log("Lavalink inicializado.");
+  } catch (error) {
+    console.error("Falha ao inicializar Lavalink:", error);
+  }
 
-  console.log("Comandos registrados.");
+  try {
+    const rest = new REST({ version: "10" }).setToken(TOKEN);
+
+    await rest.put(
+      Routes.applicationCommands(CLIENT_ID),
+      { body: commands }
+    );
+
+    console.log("Comandos registrados.");
+  } catch (error) {
+    console.error("Erro registrando comandos:", error);
+  }
 });
 
-client.on("interactionCreate", async interaction => {
+// Interações
+client.on(Events.InteractionCreate, async interaction => {
   if (!interaction.isChatInputCommand()) return;
 
   const command = interaction.commandName;
 
+  // BYPASS
   if (command === "bypass") {
     await interaction.deferReply({ ephemeral: true });
 
@@ -266,7 +222,7 @@ client.on("interactionCreate", async interaction => {
       const link = interaction.options.getString("link");
 
       if (!/^https?:\/\//i.test(link)) {
-        throw new Error("Envie um link HTTP ou HTTPS válido.");
+        throw new Error("Link HTTP ou HTTPS inválido.");
       }
 
       const result = await resolveLink(link);
@@ -286,138 +242,149 @@ client.on("interactionCreate", async interaction => {
 
   if (!interaction.guild) {
     return interaction.reply({
-      content: "Use este comando dentro de um servidor.",
+      content: "Use o comando dentro de um servidor.",
       ephemeral: true
     });
   }
 
-  const guildId = interaction.guild.id;
-  const state = getState(guildId);
+  const guildId = interaction.guildId;
+  let player = client.lavalink.getPlayer(guildId);
 
+  // PLAY
   if (command === "play") {
-    const member = interaction.member;
-    const channel = member.voice?.channel;
+    const voiceChannel = interaction.member.voice?.channel;
 
-    if (!channel) {
+    if (!voiceChannel) {
       return interaction.reply({
-        content: "Entre em uma call primeiro!",
+        content: "Entre em um canal de voz primeiro!",
         ephemeral: true
       });
     }
 
-    const link = interaction.options.getString("link");
+    const query = interaction.options.getString("musica");
+
+    await interaction.deferReply();
 
     try {
-      const url = new URL(link);
-
-      if (!["http:", "https:"].includes(url.protocol)) {
-        throw new Error("Link inválido.");
+      if (!client.lavalink.useable) {
+        throw new Error("Servidor de áudio ainda não está conectado.");
       }
 
-      await interaction.deferReply();
+      player = client.lavalink.createPlayer({
+        guildId,
+        voiceChannelId: voiceChannel.id,
+        textChannelId: interaction.channelId,
+        selfDeaf: true,
+        volume: 100
+      });
 
-      await connectToVoice(state, channel);
+      await player.connect();
 
-      const track = {
-        url: url.href,
-        requester: interaction.user.username
-      };
+      const result = await player.search(
+        { query },
+        interaction.user
+      );
 
-      if (state.player.state.status === AudioPlayerStatus.Idle) {
-        startTrack(state, track);
-
-        await interaction.editReply(
-          "🎵 Iniciando reprodução do áudio!"
-        );
-      } else {
-        state.queue.push(track);
-
-        await interaction.editReply(
-          `🎶 Música adicionada à fila. Posição: ${state.queue.length}`
+      if (!result || !result.tracks || result.tracks.length === 0) {
+        return interaction.editReply(
+          "Não encontrei essa música. Tente outro nome ou link."
         );
       }
+
+      await player.queue.add(result.tracks[0]);
+
+      if (!player.playing) {
+        await player.play();
+      }
+
+      const track = result.tracks[0];
+
+      await interaction.editReply(
+        `🎵 **${track.info.title}**\n` +
+        `Adicionada à fila com sucesso!`
+      );
+
     } catch (error) {
-      await interaction.reply({
-        content: `Não consegui iniciar: ${error.message}`,
-        ephemeral: true
-      }).catch(() => {});
+      console.error("Erro no /play:", error);
+
+      await interaction.editReply(
+        `Não consegui tocar: ${error.message}`
+      );
     }
 
     return;
   }
 
+  // Os outros controles precisam de um player ativo
+  if (!player) {
+    return interaction.reply({
+      content: "Não existe reprodução ativa neste servidor.",
+      ephemeral: true
+    });
+  }
+
+  // PAUSE
   if (command === "pause") {
-    if (state.player.pause()) {
-      return interaction.reply("⏸️ Música pausada.");
-    }
+    await player.pause(true);
 
-    return interaction.reply({
-      content: "Não há música tocando.",
-      ephemeral: true
-    });
+    return interaction.reply("⏸️ Música pausada.");
   }
 
+  // RESUME
   if (command === "resume") {
-    if (state.player.unpause()) {
-      return interaction.reply("▶️ Música retomada.");
+    await player.pause(false);
+
+    return interaction.reply("▶️ Música retomada.");
+  }
+
+  // SKIP
+  if (command === "skip") {
+    await player.skip();
+
+    return interaction.reply("⏭️ Próxima música!");
+  }
+
+  // STOP
+  if (command === "stop") {
+    await player.destroy();
+
+    return interaction.reply(
+      "⏹️ Reprodução parada e fila encerrada."
+    );
+  }
+
+  // VOLUME
+  if (command === "volume") {
+    const volume = interaction.options.getInteger("valor");
+
+    await player.setVolume(volume);
+
+    return interaction.reply(
+      `🔊 Volume ajustado para ${volume}%.`
+    );
+  }
+
+  // QUEUE
+  if (command === "queue") {
+    const tracks = player.queue.tracks;
+
+    if (!tracks || tracks.length === 0) {
+      return interaction.reply(
+        "A fila está vazia."
+      );
     }
+
+    const list = tracks
+      .slice(0, 10)
+      .map((track, index) =>
+        `**${index + 1}.** ${track.info.title}`
+      )
+      .join("\n");
 
     return interaction.reply({
-      content: "Não há música pausada.",
+      content: `🎶 **Fila de músicas**\n${list}`,
       ephemeral: true
     });
-  }
-
-  if (command === "skip") {
-    if (!state.current) {
-      return interaction.reply({
-        content: "Não há música tocando.",
-        ephemeral: true
-      });
-    }
-
-    state.player.stop();
-    return interaction.reply("⏭️ Pulando música...");
-  }
-
-  if (command === "back") {
-    const previous = state.history.pop();
-
-    if (!previous) {
-      return interaction.reply({
-        content: "Não existe música anterior.",
-        ephemeral: true
-      });
-    }
-
-    if (state.current) {
-      state.queue.unshift(state.current);
-    }
-
-    state.queue.unshift(previous);
-    state.player.stop();
-
-    return interaction.reply("⏮️ Voltando à música anterior...");
-  }
-
-  if (command === "stop") {
-    state.queue = [];
-    state.history = [];
-    state.current = null;
-
-    if (state.process) {
-      state.process.kill("SIGKILL");
-      state.process = null;
-    }
-
-    state.player.stop();
-
-    if (state.connection) {
-      state.connection.destroy();
-      state.connection = null;
-    }
-
-    return interaction.reply("⏹️ Reprodução parada e fila limpa.");
   }
 });
 
